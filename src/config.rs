@@ -164,7 +164,7 @@ pub struct Cli {
     pub workers: usize,
 
     /// Local cache TTL in seconds before polling Blizzard API again
-    #[arg(long, env = "AH_MAX_AGE", default_value_t = 3600)]
+    #[arg(long, env = "AH_MAX_AGE", default_value_t = 600)]
     pub max_age: i64,
 
     /// Force re-downloading even if local snapshot is fresh
