@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use clap::Parser;
 use futures::stream::{self, StreamExt};
 
-use crate::archive::{build_record_batch, latest_local_snapshot_ts, write_snapshot_parquet};
+use crate::archive::{
+    build_auctions_batch, build_commodities_batch, latest_local_snapshot_ts, write_snapshot_parquet,
+};
 use crate::blizzard::{BlizzardClient, FetchOutcome, current_unix_ts};
 use crate::config::{Cli, HouseTarget, load_credentials};
 
@@ -18,7 +20,8 @@ struct HouseStats {
     fetch_s: f64,
     build_s: f64,
     write_s: f64,
-    listings: usize,
+    auctions: usize,
+    commodities: usize,
     updated: bool,
 }
 
@@ -30,8 +33,14 @@ async fn sync_house(
     zstd_level: i32,
     force: bool,
 ) -> Result<HouseStats> {
-    let house_root = out_dir.join(target.rel_dir());
-    let last_ts = latest_local_snapshot_ts(&house_root);
+    let rel = target.rel_dir();
+    let auc_root = out_dir.join("auctions").join(&rel);
+    let comm_root = out_dir.join("commodities").join(&rel);
+    let latest_auc_root = out_dir.join("latest").join("auctions").join(&rel);
+    let latest_comm_root = out_dir.join("latest").join("commodities").join(&rel);
+
+    // `auctions` is written second so it acts as the commit marker for crash recovery.
+    let last_ts = latest_local_snapshot_ts(&auc_root);
     let now_ts = current_unix_ts();
 
     if !force
@@ -49,7 +58,8 @@ async fn sync_house(
             fetch_s: 0.0,
             build_s: 0.0,
             write_s: 0.0,
-            listings: 0,
+            auctions: 0,
+            commodities: 0,
             updated: false,
         });
     }
@@ -73,7 +83,8 @@ async fn sync_house(
                 fetch_s,
                 build_s: 0.0,
                 write_s: 0.0,
-                listings: 0,
+                auctions: 0,
+                commodities: 0,
                 updated: false,
             });
         }
@@ -90,51 +101,76 @@ async fn sync_house(
             fetch_s,
             build_s: 0.0,
             write_s: 0.0,
-            listings: 0,
+            auctions: 0,
+            commodities: 0,
             updated: false,
         });
     }
 
     let t1 = Instant::now();
-    let snapshot_ts = snapshot.snapshot_ts;
+    let auctions_ts = snapshot.auctions_ts;
+    let commodities_ts = snapshot.commodities_ts;
     let house_id = target.house_id;
     let auctions = snapshot.auctions;
     let commodities = snapshot.commodities;
 
-    let (batch, build_s, out_path, write_s) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let batch = build_record_batch(snapshot_ts, house_id, &auctions, &commodities)?;
-        let build_s = t1.elapsed().as_secs_f64();
+    let (auc_rows, comm_rows, build_s, out_name, write_s) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let comm_batch = build_commodities_batch(commodities_ts, house_id, &commodities)?;
+            let auc_batch = build_auctions_batch(auctions_ts, house_id, &auctions)?;
+            let build_s = t1.elapsed().as_secs_f64();
 
-        let t2 = Instant::now();
-        let out_path = write_snapshot_parquet(&house_root, snapshot_ts, &batch, zstd_level)?;
-        let write_s = t2.elapsed().as_secs_f64();
+            let t2 = Instant::now();
+            write_snapshot_parquet(
+                &comm_root,
+                &latest_comm_root,
+                commodities_ts,
+                &comm_batch,
+                zstd_level,
+            )?;
+            let auc_path = write_snapshot_parquet(
+                &auc_root,
+                &latest_auc_root,
+                auctions_ts,
+                &auc_batch,
+                zstd_level,
+            )?;
+            let write_s = t2.elapsed().as_secs_f64();
 
-        Ok((batch, build_s, out_path, write_s))
-    })
-    .await??;
+            let out_name = auc_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("snapshot.parquet")
+                .to_string();
 
-    let listings = batch.num_rows();
-    let filename = out_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("snapshot.parquet");
+            Ok((
+                auc_batch.num_rows(),
+                comm_batch.num_rows(),
+                build_s,
+                out_name,
+                write_s,
+            ))
+        })
+        .await??;
 
     println!(
-        "[OK] {}: {} listings ({}) [fetch={:.2}s build={:.2}s write={:.2}s] -> {}",
+        "[OK] {}: {} auctions, {} commodities ({}) [fetch={:.2}s build={:.2}s write={:.2}s] -> {}",
         target.tag(),
-        listings,
-        fmt_utc(snapshot_ts),
+        auc_rows,
+        comm_rows,
+        fmt_utc(auctions_ts),
         fetch_s,
         build_s,
         write_s,
-        filename
+        out_name
     );
 
     Ok(HouseStats {
         fetch_s,
         build_s,
         write_s,
-        listings,
+        auctions: auc_rows,
+        commodities: comm_rows,
         updated: true,
     })
 }
@@ -162,7 +198,8 @@ async fn run_once(client: &BlizzardClient, cli: &Cli, targets: &[HouseTarget]) -
     let mut tot_fetch = 0.0;
     let mut tot_build = 0.0;
     let mut tot_write = 0.0;
-    let mut tot_listings = 0usize;
+    let mut tot_auctions = 0usize;
+    let mut tot_commodities = 0usize;
 
     for res in results {
         match res {
@@ -173,7 +210,8 @@ async fn run_once(client: &BlizzardClient, cli: &Cli, targets: &[HouseTarget]) -
                 tot_fetch += s.fetch_s;
                 tot_build += s.build_s;
                 tot_write += s.write_s;
-                tot_listings += s.listings;
+                tot_auctions += s.auctions;
+                tot_commodities += s.commodities;
             }
             Err(err) => {
                 errors += 1;
@@ -185,10 +223,11 @@ async fn run_once(client: &BlizzardClient, cli: &Cli, targets: &[HouseTarget]) -
     let tot_time = tot_fetch + tot_build + tot_write;
     if tot_time > 0.0 {
         println!(
-            "[SUMMARY] {}/{} updated, {} listings in {:.2}s wall (cumulative: fetch={:.1}s [{:.0}%], build={:.1}s [{:.0}%], write={:.1}s [{:.0}%])",
+            "[SUMMARY] {}/{} updated, {} auctions + {} commodities in {:.2}s wall (cumulative: fetch={:.1}s [{:.0}%], build={:.1}s [{:.0}%], write={:.1}s [{:.0}%])",
             updated,
             targets.len(),
-            tot_listings,
+            tot_auctions,
+            tot_commodities,
             t_wall.elapsed().as_secs_f64(),
             tot_fetch,
             tot_fetch / tot_time * 100.0,

@@ -1,20 +1,24 @@
 # wow-ah-archiver
 
-Fast, lightweight Rust archiver that downloads Blizzard **WoW: Forever** Auction House & Commodity snapshots and stores them as ZSTD-compressed, Hive-partitioned Parquet files.
+Fast, lightweight Rust archiver that downloads Blizzard **WoW: Forever** Auction House & Commodity snapshots and stores them as lossless, ZSTD-compressed, Hive-partitioned Parquet files.
 
-## Features
+## Storage Layout
 
-- **Pure raw auction archive:** Captures every auction and commodity listing (`auction_id`, `item_id`, `item_rand`, `item_seed`, `quantity`, `unit_price`, `buyout`, `bid`, `time_left`), sorted by `(item_id, unit_price, quantity)` with Parquet v2 + ZSTD level 17 compression.
-- **Hive-partitioned UTC layout:**
-  ```text
-  <out-dir>/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
-  ```
-- **Safe to run every 5 minutes:**
-  - Skips locally with zero API calls if the newest Parquet snapshot is `< 3600s` old (`--max-age`).
-  - Uses HTTP `If-Modified-Since` (`304 Not Modified`) once stale so each hourly Blizzard snapshot is downloaded exactly once.
-  - Writes to `.tmp` and atomically renames into place.
-  - Built-in `--interval 300` daemon mode with graceful `SIGINT`/`SIGTERM` shutdown.
-- **Tiny container footprint:** Multi-stage build into `gcr.io/distroless/cc-debian12:nonroot` (~20 MB).
+Two top-level Hive-partitioned tables mirroring Blizzard's two endpoints (`/auctions/{id}` and `/auctions/{id}/commodities`), plus a zero-copy hardlinked `latest/` mirror for static HTTPS serving:
+
+```text
+data/
+├── auctions/
+│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
+├── commodities/
+│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
+└── latest/
+    ├── auctions/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/latest.parquet
+    └── commodities/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/latest.parquet
+```
+
+- **Safe to run every 5 minutes:** Skips locally with zero API calls if the newest snapshot is `< 3600s` old (`--max-age`), sends `If-Modified-Since` (`HTTP 304`) once stale, writes `commodities` before `auctions` (crash-safe commit marker), and updates both archive files and `latest.parquet` atomically via `.tmp` → rename.
+- **Zero extra disk space for `latest/`:** Uses atomic hardlinks (with copy fallback if cross-device) so nginx / Caddy / S3-sync can serve `latest.parquet` directly over HTTPS without following symlinks or risking partial reads.
 
 ## Quickstart (Local)
 
@@ -46,37 +50,49 @@ Then run:
 docker compose up -d
 ```
 
-## Querying the Archive with DuckDB
+## Querying with DuckDB (Local or over HTTPS)
 
 ```sql
-SELECT
-    region,
-    ruleset,
-    faction,
-    item_id,
-    MIN(unit_price) AS min_buyout,
-    SUM(quantity) AS total_qty
-FROM read_parquet('data/*/*/*/*/*.parquet', hive_partitioning = true)
-WHERE region = 'us' AND ruleset = 'pve' AND faction = 'horde'
-GROUP BY ALL
+-- Latest US PvE Horde commodities directly over HTTPS
+SELECT item_id, MIN(unit_price) AS min_price, SUM(quantity) AS total_qty
+FROM read_parquet('https://ah.example.com/latest/commodities/region=us/ruleset=pve/faction=horde/latest.parquet')
+GROUP BY item_id
 ORDER BY total_qty DESC
 LIMIT 20;
+
+-- Historical archive across all houses
+SELECT region, ruleset, faction, date, item_id, MIN(unit_price) AS min_price
+FROM read_parquet('data/commodities/*/*/*/*/*.parquet', hive_partitioning = true)
+WHERE item_id = 11176
+GROUP BY ALL;
 ```
 
-## Parquet Schema
+## Parquet Schemas (Parquet v2, ZSTD level 17)
 
-| Column | Type | Nullable | Notes |
+### `auctions` (sorted by `item_id`, `buyout`, `bid`, `quantity`)
+
+| Column | Type | Nullable | Source |
 | :--- | :--- | :---: | :--- |
-| `snapshot_time` | `int64` | no | Unix epoch seconds from Blizzard `Last-Modified` |
-| `house_id` | `int32` | no | Blizzard Forever house ID (e.g. `114` = PvE Horde) |
-| `listing_type` | `utf8` | no | `"auction"` or `"commodity"` |
-| `auction_id` | `int64` | no | Blizzard listing ID |
-| `item_id` | `int32` | no | WoW item ID (rows sorted by `item_id`, `unit_price`, `quantity`) |
-| `item_rand` | `int32` | yes | Random enchant suffix ID (if present) |
-| `item_seed` | `int64` | yes | Random enchant seed (if present) |
-| `quantity` | `int32` | no | Stack size |
-| `unit_price` | `int64` | no | Copper per unit (`buyout / quantity` for auctions) |
-| `buyout` | `int64` | no | Total buyout in copper (`unit_price * quantity` for commodities) |
-| `bid` | `int64` | no | Current bid in copper (`0` for commodities) |
-| `time_left` | `utf8` | no | `SHORT`, `MEDIUM`, `LONG`, `VERY_LONG` |
+| `snapshot_time` | `int64` | no | HTTP `Last-Modified` (Unix epoch seconds) |
+| `house_id` | `int32` | no | Blizzard Forever house ID |
+| `id` | `int64` | no | Raw `id` |
+| `item_id` | `int32` | no | `item.id` |
+| `item_context` | `int32` | yes | `item.context` |
+| `item_bonus_lists` | `list<int32>` | yes | `item.bonus_lists` |
+| `item_modifiers` | `list<struct<type: int32, value: int32>>` | yes | `item.modifiers` |
+| `quantity` | `int32` | no | Raw `quantity` |
+| `bid` | `int64` | yes | Raw `bid` (copper) |
+| `buyout` | `int64` | yes | Raw `buyout` (copper) |
+| `time_left` | `utf8` | no | Raw `time_left` |
 
+### `commodities` (sorted by `item_id`, `unit_price`, `quantity`)
+
+| Column | Type | Nullable | Source |
+| :--- | :--- | :---: | :--- |
+| `snapshot_time` | `int64` | no | HTTP `Last-Modified` (Unix epoch seconds) |
+| `house_id` | `int32` | no | Blizzard Forever house ID |
+| `id` | `int64` | no | Raw `id` |
+| `item_id` | `int32` | no | `item.id` |
+| `quantity` | `int32` | no | Raw `quantity` |
+| `unit_price` | `int64` | no | Raw `unit_price` (copper) |
+| `time_left` | `utf8` | no | Raw `time_left` |

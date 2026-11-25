@@ -26,13 +26,22 @@ struct CachedToken {
     expires_at: Instant,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemModifier {
+    #[serde(rename = "type")]
+    pub modifier_type: i32,
+    pub value: i32,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AuctionItem {
     pub id: i32,
     #[serde(default)]
-    pub rand: Option<i32>,
+    pub context: Option<i32>,
     #[serde(default)]
-    pub seed: Option<i64>,
+    pub bonus_lists: Option<Vec<i32>>,
+    #[serde(default)]
+    pub modifiers: Option<Vec<ItemModifier>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,9 +50,9 @@ pub struct RawAuction {
     pub id: i64,
     pub item: Option<AuctionItem>,
     #[serde(default)]
-    pub bid: i64,
+    pub bid: Option<i64>,
     #[serde(default)]
-    pub buyout: i64,
+    pub buyout: Option<i64>,
     #[serde(default = "default_qty")]
     pub quantity: i32,
     #[serde(default)]
@@ -87,7 +96,8 @@ pub enum FetchOutcome {
 }
 
 pub struct HouseSnapshot {
-    pub snapshot_ts: i64,
+    pub auctions_ts: i64,
+    pub commodities_ts: i64,
     pub auctions: Vec<RawAuction>,
     pub commodities: Vec<RawCommodity>,
 }
@@ -228,9 +238,9 @@ impl BlizzardClient {
             .await
             .with_context(|| format!("Failed parsing commodities JSON for {}", target.tag()))?;
 
-        let snapshot_ts = auc_last_mod
-            .or(comm_last_mod)
-            .unwrap_or_else(current_unix_ts);
+        let now = current_unix_ts();
+        let auctions_ts = auc_last_mod.or(comm_last_mod).unwrap_or(now);
+        let commodities_ts = comm_last_mod.unwrap_or(auctions_ts);
 
         let commodities = if !comm_payload.auctions.is_empty() {
             comm_payload.auctions
@@ -239,7 +249,8 @@ impl BlizzardClient {
         };
 
         Ok(FetchOutcome::Snapshot(HouseSnapshot {
-            snapshot_ts,
+            auctions_ts,
+            commodities_ts,
             auctions: auc_payload.auctions,
             commodities,
         }))
