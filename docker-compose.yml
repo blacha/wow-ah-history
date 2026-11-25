@@ -1,0 +1,17 @@
+services:
+  wow-ah-archiver:
+    build: .
+    # Or use the GHCR image published by GitHub Actions:
+    # image: ghcr.io/<your-github-user>/wow-ah-archiver:latest
+    restart: unless-stopped
+    environment:
+      BNET_CLIENT_ID: ${BNET_CLIENT_ID}
+      BNET_CLIENT_SECRET: ${BNET_CLIENT_SECRET}
+      AH_REGION: us       # us | eu | kr | tw | all (us + eu)
+      AH_ALL: "true"
+      AH_WORKERS: 6
+      AH_INTERVAL: 300    # poll every 5m; skips locally if snapshot < 1h old
+      OUT_DIR: /data
+    volumes:
+      - ./data:/data
+

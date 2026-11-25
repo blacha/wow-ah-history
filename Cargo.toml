@@ -1,0 +1,27 @@
+[package]
+name = "wow-ah-archiver"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, lightweight Blizzard WoW Forever Auction House to Hive-partitioned Parquet archiver"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "55", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+httpdate = "1"
+parquet = { version = "55", default-features = false, features = ["arrow", "zstd"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
