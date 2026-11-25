@@ -125,6 +125,7 @@ pub fn write_snapshot_parquet(
     house_root: &Path,
     snapshot_ts: i64,
     batch: &RecordBatch,
+    zstd_level: i32,
 ) -> Result<PathBuf> {
     let dt = DateTime::<Utc>::from_timestamp(snapshot_ts, 0)
         .context("Invalid snapshot_ts for UTC datetime")?;
@@ -136,8 +137,10 @@ pub fn write_snapshot_parquet(
     let final_path = date_dir.join(format!("{stem}.parquet"));
     let tmp_path = date_dir.join(format!(".{stem}.parquet.tmp"));
 
+    let level = ZstdLevel::try_new(zstd_level)
+        .with_context(|| format!("Invalid ZSTD compression level: {zstd_level}"))?;
     let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .set_compression(Compression::ZSTD(level))
         .build();
 
     {
@@ -246,7 +249,7 @@ mod tests {
         let batch = build_record_batch(snapshot_ts, 114, &auctions, &commodities).unwrap();
         assert_eq!(batch.num_rows(), 2);
 
-        let path = write_snapshot_parquet(tmp.path(), snapshot_ts, &batch).unwrap();
+        let path = write_snapshot_parquet(tmp.path(), snapshot_ts, &batch, 17).unwrap();
         assert!(path.exists());
         assert_eq!(latest_local_snapshot_ts(tmp.path()), Some(snapshot_ts));
 

@@ -171,6 +171,10 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub force: bool,
 
+    /// ZSTD compression level for Parquet files (1-22)
+    #[arg(long, env = "AH_ZSTD_LEVEL", default_value_t = 17, value_parser = clap::value_parser!(i32).range(1..=22))]
+    pub zstd_level: i32,
+
     /// Run continuously on this interval in seconds (e.g. 300 for every 5 minutes); omit for one-shot
     #[arg(long, env = "AH_INTERVAL")]
     pub interval: Option<u64>,

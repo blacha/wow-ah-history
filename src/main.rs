@@ -27,6 +27,7 @@ async fn sync_house(
     out_dir: &std::path::Path,
     target: &HouseTarget,
     max_age: i64,
+    zstd_level: i32,
     force: bool,
 ) -> Result<HouseStats> {
     let house_root = out_dir.join(target.rel_dir());
@@ -105,7 +106,7 @@ async fn sync_house(
         let build_s = t1.elapsed().as_secs_f64();
 
         let t2 = Instant::now();
-        let out_path = write_snapshot_parquet(&house_root, snapshot_ts, &batch)?;
+        let out_path = write_snapshot_parquet(&house_root, snapshot_ts, &batch, zstd_level)?;
         let write_s = t2.elapsed().as_secs_f64();
 
         Ok((batch, build_s, out_path, write_s))
@@ -143,13 +144,14 @@ async fn run_once(client: &BlizzardClient, cli: &Cli, targets: &[HouseTarget]) -
     let workers = cli.workers.max(1);
     let out_dir = cli.out_dir.clone();
     let max_age = cli.max_age;
+    let zstd_level = cli.zstd_level;
     let force = cli.force;
 
     let results: Vec<Result<HouseStats>> = stream::iter(targets.iter().cloned())
         .map(|target| {
             let client = client.clone();
             let out_dir = out_dir.clone();
-            async move { sync_house(&client, &out_dir, &target, max_age, force).await }
+            async move { sync_house(&client, &out_dir, &target, max_age, zstd_level, force).await }
         })
         .buffer_unordered(workers)
         .collect()

@@ -10,6 +10,7 @@ services:
       AH_REGION: us       # us | eu | kr | tw | all (us + eu)
       AH_ALL: "true"
       AH_WORKERS: 6
+      AH_ZSTD_LEVEL: 17
       AH_INTERVAL: 300    # poll every 5m; skips locally if snapshot < 1h old
       OUT_DIR: /data
     volumes:
