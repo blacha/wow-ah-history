@@ -18,6 +18,7 @@ pub fn listings_schema() -> Arc<Schema> {
         Field::new("snapshot_time", DataType::Int64, false),
         Field::new("house_id", DataType::Int32, false),
         Field::new("listing_type", DataType::Utf8, false),
+        Field::new("auction_id", DataType::Int64, false),
         Field::new("item_id", DataType::Int32, false),
         Field::new("item_rand", DataType::Int32, true),
         Field::new("item_seed", DataType::Int64, true),
@@ -31,6 +32,7 @@ pub fn listings_schema() -> Arc<Schema> {
 
 struct NormalizedRow<'a> {
     listing_type: &'static str,
+    auction_id: i64,
     item_id: i32,
     item_rand: Option<i32>,
     item_seed: Option<i64>,
@@ -62,6 +64,7 @@ pub fn build_record_batch(
         let up = if bo > 0 { bo / i64::from(qty) } else { 0 };
         rows.push(NormalizedRow {
             listing_type: "auction",
+            auction_id: auc.id,
             item_id: item.id,
             item_rand: item.rand,
             item_seed: item.seed,
@@ -85,6 +88,7 @@ pub fn build_record_batch(
         let bo = up.saturating_mul(i64::from(qty));
         rows.push(NormalizedRow {
             listing_type: "commodity",
+            auction_id: comm.id,
             item_id: item.id,
             item_rand: item.rand,
             item_seed: item.seed,
@@ -103,6 +107,7 @@ pub fn build_record_batch(
     let mut snapshot_time = Int64Builder::with_capacity(n);
     let mut house_ids = Int32Builder::with_capacity(n);
     let mut listing_type = StringBuilder::with_capacity(n, n * 9);
+    let mut auction_id = Int64Builder::with_capacity(n);
     let mut item_id = Int32Builder::with_capacity(n);
     let mut item_rand = Int32Builder::with_capacity(n);
     let mut item_seed = Int64Builder::with_capacity(n);
@@ -116,6 +121,7 @@ pub fn build_record_batch(
         snapshot_time.append_value(snapshot_ts);
         house_ids.append_value(house_id);
         listing_type.append_value(r.listing_type);
+        auction_id.append_value(r.auction_id);
         item_id.append_value(r.item_id);
         item_rand.append_option(r.item_rand);
         item_seed.append_option(r.item_seed);
@@ -132,6 +138,7 @@ pub fn build_record_batch(
             Arc::new(snapshot_time.finish()),
             Arc::new(house_ids.finish()),
             Arc::new(listing_type.finish()),
+            Arc::new(auction_id.finish()),
             Arc::new(item_id.finish()),
             Arc::new(item_rand.finish()),
             Arc::new(item_seed.finish()),
@@ -249,6 +256,7 @@ mod tests {
         let snapshot_ts = 1_795_569_968; // 2026-11-25T01:26:08Z
 
         let auctions = vec![RawAuction {
+            id: 1001,
             item: Some(AuctionItem {
                 id: 11176,
                 rand: Some(-5),
@@ -260,6 +268,7 @@ mod tests {
             time_left: "LONG".to_string(),
         }];
         let commodities = vec![RawCommodity {
+            id: 2002,
             item: Some(AuctionItem {
                 id: 10940,
                 rand: None,
@@ -274,7 +283,7 @@ mod tests {
         assert_eq!(batch.num_rows(), 2);
         // Verify sorted by item_id ascending (10940 before 11176)
         let ids = batch
-            .column(3)
+            .column(4)
             .as_any()
             .downcast_ref::<arrow::array::Int32Array>()
             .unwrap();

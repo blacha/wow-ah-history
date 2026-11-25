@@ -37,6 +37,8 @@ pub struct AuctionItem {
 
 #[derive(Debug, Deserialize)]
 pub struct RawAuction {
+    #[serde(default)]
+    pub id: i64,
     pub item: Option<AuctionItem>,
     #[serde(default)]
     pub bid: i64,
@@ -50,6 +52,8 @@ pub struct RawAuction {
 
 #[derive(Debug, Deserialize)]
 pub struct RawCommodity {
+    #[serde(default)]
+    pub id: i64,
     pub item: Option<AuctionItem>,
     #[serde(default)]
     pub unit_price: i64,

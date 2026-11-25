@@ -4,7 +4,7 @@ Fast, lightweight Rust archiver that downloads Blizzard **WoW: Forever** Auction
 
 ## Features
 
-- **Pure raw auction archive:** Captures every auction and commodity listing (`item_id`, `item_rand`, `item_seed`, `quantity`, `unit_price`, `buyout`, `bid`, `time_left`), sorted by `(item_id, unit_price, quantity)` with Parquet v2 + ZSTD level 17 compression.
+- **Pure raw auction archive:** Captures every auction and commodity listing (`auction_id`, `item_id`, `item_rand`, `item_seed`, `quantity`, `unit_price`, `buyout`, `bid`, `time_left`), sorted by `(item_id, unit_price, quantity)` with Parquet v2 + ZSTD level 17 compression.
 - **Hive-partitioned UTC layout:**
   ```text
   <out-dir>/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
@@ -70,6 +70,7 @@ LIMIT 20;
 | `snapshot_time` | `int64` | no | Unix epoch seconds from Blizzard `Last-Modified` |
 | `house_id` | `int32` | no | Blizzard Forever house ID (e.g. `114` = PvE Horde) |
 | `listing_type` | `utf8` | no | `"auction"` or `"commodity"` |
+| `auction_id` | `int64` | no | Blizzard listing ID |
 | `item_id` | `int32` | no | WoW item ID (rows sorted by `item_id`, `unit_price`, `quantity`) |
 | `item_rand` | `int32` | yes | Random enchant suffix ID (if present) |
 | `item_seed` | `int64` | yes | Random enchant seed (if present) |
