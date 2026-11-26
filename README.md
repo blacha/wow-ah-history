@@ -13,12 +13,12 @@ data/
 ├── commodities/
 │   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
 └── latest/
-    ├── auctions/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/latest.parquet
-    └── commodities/region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/latest.parquet
+    ├── <region>-<ruleset>-<faction>-auctions.parquet
+    └── <region>-<ruleset>-<faction>-commodities.parquet
 ```
 
-- **Safe to run every 5 minutes:** Skips locally with zero API calls if the newest snapshot is `< 3600s` old (`--max-age`), sends `If-Modified-Since` (`HTTP 304`) once stale, writes `commodities` before `auctions` (crash-safe commit marker), and updates both archive files and `latest.parquet` atomically via `.tmp` → rename.
-- **Zero extra disk space for `latest/`:** Uses atomic hardlinks (with copy fallback if cross-device) so nginx / Caddy / S3-sync can serve `latest.parquet` directly over HTTPS without following symlinks or risking partial reads.
+- **Safe to run every 5 minutes:** Skips locally with zero API calls if the newest snapshot is `< 3600s` old (`--max-age`), sends `If-Modified-Since` (`HTTP 304`) once stale, writes `commodities` before `auctions` (crash-safe commit marker), and updates both archive files and `latest/*.parquet` atomically via `.tmp` → rename.
+- **Zero extra disk space for `latest/`:** Uses atomic hardlinks (with copy fallback if cross-device) so nginx / Caddy / S3-sync can serve `latest/*.parquet` directly over HTTPS without following symlinks or risking partial reads.
 
 ## Quickstart (Local)
 
@@ -55,7 +55,7 @@ docker compose up -d
 ```sql
 -- Latest US PvE Horde commodities directly over HTTPS
 SELECT item_id, MIN(unit_price) AS min_price, SUM(quantity) AS total_qty
-FROM read_parquet('https://ah.example.com/latest/commodities/region=us/ruleset=pve/faction=horde/latest.parquet')
+FROM read_parquet('https://ah.example.com/latest/us-pve-horde-commodities.parquet')
 GROUP BY item_id
 ORDER BY total_qty DESC
 LIMIT 20;

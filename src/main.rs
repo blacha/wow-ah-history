@@ -36,8 +36,9 @@ async fn sync_house(
     let rel = target.rel_dir();
     let auc_root = out_dir.join("auctions").join(&rel);
     let comm_root = out_dir.join("commodities").join(&rel);
-    let latest_auc_root = out_dir.join("latest").join("auctions").join(&rel);
-    let latest_comm_root = out_dir.join("latest").join("commodities").join(&rel);
+    let latest_dir = out_dir.join("latest");
+    let latest_auc_path = latest_dir.join(target.latest_filename("auctions"));
+    let latest_comm_path = latest_dir.join(target.latest_filename("commodities"));
 
     // `auctions` is written second so it acts as the commit marker for crash recovery.
     let last_ts = latest_local_snapshot_ts(&auc_root);
@@ -123,14 +124,14 @@ async fn sync_house(
             let t2 = Instant::now();
             write_snapshot_parquet(
                 &comm_root,
-                &latest_comm_root,
+                &latest_comm_path,
                 commodities_ts,
                 &comm_batch,
                 zstd_level,
             )?;
             let auc_path = write_snapshot_parquet(
                 &auc_root,
-                &latest_auc_root,
+                &latest_auc_path,
                 auctions_ts,
                 &auc_batch,
                 zstd_level,

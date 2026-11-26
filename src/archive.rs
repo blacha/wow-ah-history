@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use arrow::array::{Int32Builder, Int64Builder, ListBuilder, StringBuilder, StructBuilder};
@@ -249,10 +250,10 @@ pub fn build_commodities_batch(
 }
 
 /// Writes `batch` atomically to `<table_house_root>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet` (UTC)
-/// and atomically updates `<latest_house_root>/latest.parquet` via zero-copy hardlink (copy fallback).
+/// and atomically updates `latest_path` via zero-copy hardlink (copy fallback).
 pub fn write_snapshot_parquet(
     table_house_root: &Path,
-    latest_house_root: &Path,
+    latest_path: &Path,
     snapshot_ts: i64,
     batch: &RecordBatch,
     zstd_level: i32,
@@ -285,6 +286,8 @@ pub fn write_snapshot_parquet(
         writer.close().context("Failed closing Parquet writer")?;
     }
 
+    set_file_mtime(&tmp_path, snapshot_ts)?;
+
     fs::rename(&tmp_path, &final_path).with_context(|| {
         format!(
             "Failed renaming {} -> {}",
@@ -293,16 +296,34 @@ pub fn write_snapshot_parquet(
         )
     })?;
 
-    update_latest_pointer(&final_path, latest_house_root)?;
+    update_latest_pointer(&final_path, latest_path, snapshot_ts)?;
     Ok(final_path)
 }
 
-fn update_latest_pointer(source: &Path, latest_house_root: &Path) -> Result<()> {
-    fs::create_dir_all(latest_house_root)
-        .with_context(|| format!("Failed creating directory {}", latest_house_root.display()))?;
+fn set_file_mtime(path: &Path, unix_ts: i64) -> Result<()> {
+    let Ok(secs) = u64::try_from(unix_ts) else {
+        return Ok(());
+    };
+    let mtime = UNIX_EPOCH + Duration::from_secs(secs);
+    File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(mtime))
+        .with_context(|| format!("Failed setting mtime on {}", path.display()))
+}
 
-    let latest_path = latest_house_root.join("latest.parquet");
-    let tmp_latest = latest_house_root.join(".latest.parquet.tmp");
+fn update_latest_pointer(source: &Path, latest_path: &Path, snapshot_ts: i64) -> Result<()> {
+    let parent = latest_path
+        .parent()
+        .context("Latest path has no parent directory")?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed creating directory {}", parent.display()))?;
+
+    let file_name = latest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid latest filename")?;
+    let tmp_latest = parent.join(format!(".{file_name}.tmp"));
     let _ = fs::remove_file(&tmp_latest);
 
     if fs::hard_link(source, &tmp_latest).is_err() {
@@ -313,9 +334,10 @@ fn update_latest_pointer(source: &Path, latest_house_root: &Path) -> Result<()> 
                 tmp_latest.display()
             )
         })?;
+        set_file_mtime(&tmp_latest, snapshot_ts)?;
     }
 
-    fs::rename(&tmp_latest, &latest_path).with_context(|| {
+    fs::rename(&tmp_latest, latest_path).with_context(|| {
         format!(
             "Failed updating latest pointer {} -> {}",
             tmp_latest.display(),
@@ -441,18 +463,22 @@ mod tests {
         let comm_batch = build_commodities_batch(snapshot_ts, 114, &commodities).unwrap();
         assert_eq!(comm_batch.num_rows(), 1);
 
-        let auc_root = tmp.path().join("auctions/region=us/ruleset=pve/faction=horde");
-        let latest_auc = tmp
+        let auc_root = tmp
             .path()
-            .join("latest/auctions/region=us/ruleset=pve/faction=horde");
+            .join("auctions/region=us/ruleset=pve/faction=horde");
+        let latest_auc = tmp.path().join("latest/us-pve-horde-auctions.parquet");
         let auc_path =
             write_snapshot_parquet(&auc_root, &latest_auc, snapshot_ts, &auc_batch, 17).unwrap();
 
         assert!(auc_path.exists());
-        assert!(latest_auc.join("latest.parquet").exists());
+        assert!(latest_auc.exists());
         assert_eq!(latest_local_snapshot_ts(&auc_root), Some(snapshot_ts));
+        assert_eq!(
+            fs::metadata(&latest_auc).unwrap().modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(snapshot_ts as u64)
+        );
 
-        let file = File::open(latest_auc.join("latest.parquet")).unwrap();
+        let file = File::open(&latest_auc).unwrap();
         let reader = ParquetRecordBatchReaderBuilder::try_new(file)
             .unwrap()
             .build()

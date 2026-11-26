@@ -121,6 +121,16 @@ impl HouseTarget {
             .join(format!("ruleset={}", self.ruleset.as_str()))
             .join(format!("faction={}", self.faction.as_str()))
     }
+
+    pub fn latest_filename(&self, table: &str) -> String {
+        format!(
+            "{}-{}-{}-{}.parquet",
+            self.region,
+            self.ruleset.as_str(),
+            self.faction.as_str(),
+            table
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +150,7 @@ pub struct Cli {
     pub out_dir: PathBuf,
 
     /// Optional .env file fallback when BNET_CLIENT_ID / BNET_CLIENT_SECRET are not set
-    #[arg(long, env = "ENV_FILE")]
+    #[arg(long, env = "ENV_FILE", default_value = ".env")]
     pub env_file: Option<PathBuf>,
 
     /// Battle.net API region ('all' scans us + eu)
