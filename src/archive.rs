@@ -398,19 +398,19 @@ pub fn parse_iso_filename_ts(stem: &str) -> Option<i64> {
 }
 
 #[derive(Debug, Serialize)]
-struct Manifest {
+struct RootManifest {
     generated_at: i64,
-    houses: BTreeMap<String, HouseManifest>,
+    houses: BTreeMap<String, RootHouseEntry>,
 }
 
 #[derive(Debug, Serialize)]
-struct HouseManifest {
+struct RootHouseEntry {
     region: String,
     ruleset: String,
     faction: String,
+    auctions: Option<String>,
+    commodities: Option<String>,
     latest: HouseLatest,
-    auctions: Vec<String>,
-    commodities: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -419,13 +419,128 @@ struct HouseLatest {
     commodities: Option<String>,
 }
 
-/// Scans `<out_dir>/{auctions,commodities}` and atomically writes `<out_dir>/manifest.json`
-/// listing all archived Parquet paths (relative to `out_dir`, sorted chronologically per house).
-pub fn write_manifest(out_dir: &Path, generated_at: i64) -> Result<PathBuf> {
+#[derive(Debug, Serialize)]
+struct HouseTableManifest {
+    generated_at: i64,
+    table: String,
+    region: String,
+    ruleset: String,
+    faction: String,
+    dates: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DateManifest {
+    date: String,
+    files: Vec<String>,
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("Manifest path has no parent directory")?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Invalid manifest filename")?;
+    let tmp_path = parent.join(format!(".{file_name}.tmp"));
+    let json_bytes = serde_json::to_vec_pretty(value)
+        .with_context(|| format!("Failed serializing {}", path.display()))?;
+    {
+        let mut f = File::create(&tmp_path)
+            .with_context(|| format!("Failed creating {}", tmp_path.display()))?;
+        f.write_all(&json_bytes)
+            .with_context(|| format!("Failed writing {}", tmp_path.display()))?;
+        f.write_all(b"\n")?;
+    }
+    fs::rename(&tmp_path, path).with_context(|| {
+        format!(
+            "Failed renaming {} -> {}",
+            tmp_path.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Writes `<date_dir>/manifest.json` listing the sorted `.parquet` filenames in that single day folder.
+pub fn write_date_manifest(date_dir: &Path, date_str: &str) -> Result<PathBuf> {
+    let mut files: Vec<String> = Vec::new();
+    for entry in fs::read_dir(date_dir)
+        .with_context(|| format!("Failed reading {}", date_dir.display()))?
+        .filter_map(|e| e.ok())
+    {
+        let fname = entry.file_name();
+        let Some(fname) = fname.to_str() else {
+            continue;
+        };
+        if !fname.starts_with('.') && fname.ends_with(".parquet") {
+            files.push(fname.to_string());
+        }
+    }
+    files.sort();
+    let manifest_path = date_dir.join("manifest.json");
+    write_json_atomic(
+        &manifest_path,
+        &DateManifest {
+            date: date_str.to_string(),
+            files,
+        },
+    )?;
+    Ok(manifest_path)
+}
+
+/// Writes `<table_house_root>/manifest.json` listing all `date=YYYY-MM-DD` dates for that house+table.
+pub fn write_house_table_manifest(
+    table_house_root: &Path,
+    table: &str,
+    region: &str,
+    ruleset: &str,
+    faction: &str,
+    generated_at: i64,
+) -> Result<PathBuf> {
+    let mut dates: Vec<String> = Vec::new();
+    for entry in fs::read_dir(table_house_root)
+        .with_context(|| format!("Failed reading {}", table_house_root.display()))?
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(d) = name.strip_prefix("date=") {
+            dates.push(d.to_string());
+        }
+    }
+    dates.sort();
+    let manifest_path = table_house_root.join("manifest.json");
+    write_json_atomic(
+        &manifest_path,
+        &HouseTableManifest {
+            generated_at,
+            table: table.to_string(),
+            region: region.to_string(),
+            ruleset: ruleset.to_string(),
+            faction: faction.to_string(),
+            dates,
+        },
+    )?;
+    Ok(manifest_path)
+}
+
+/// Ensures hierarchical manifests exist across `<out_dir>`:
+///   1. `<out_dir>/{table}/region=.../ruleset=.../faction=.../date=YYYY-MM-DD/manifest.json`
+///      (created if missing, or refreshed when `refresh_all` is true)
+///   2. `<out_dir>/{table}/region=.../ruleset=.../faction=.../manifest.json`
+///   3. `<out_dir>/manifest.json` (tiny root index of houses)
+pub fn sync_manifests(out_dir: &Path, generated_at: i64, refresh_all_dates: bool) -> Result<PathBuf> {
     fs::create_dir_all(out_dir)
         .with_context(|| format!("Failed creating directory {}", out_dir.display()))?;
 
-    let mut houses: BTreeMap<String, HouseManifest> = BTreeMap::new();
+    let mut houses: BTreeMap<String, RootHouseEntry> = BTreeMap::new();
 
     for table in ["auctions", "commodities"] {
         let table_root = out_dir.join(table);
@@ -465,48 +580,60 @@ pub fn write_manifest(out_dir: &Path, generated_at: i64) -> Result<PathBuf> {
                         continue;
                     };
 
-                    let mut rel_files: Vec<String> = Vec::new();
+                    let mut date_dirs: Vec<(String, PathBuf)> = Vec::new();
                     let Ok(dates) = fs::read_dir(&fac_path) else {
                         continue;
                     };
                     for date_entry in dates.filter_map(|e| e.ok()) {
                         let date_path = date_entry.path();
+                        if !date_path.is_dir() {
+                            continue;
+                        }
                         let Some(date_name) = date_path.file_name().and_then(|n| n.to_str()) else {
                             continue;
                         };
-                        if !date_name.starts_with("date=") || !date_path.is_dir() {
-                            continue;
-                        }
-                        let Ok(files) = fs::read_dir(&date_path) else {
-                            continue;
-                        };
-                        for file_entry in files.filter_map(|e| e.ok()) {
-                            let fpath = file_entry.path();
-                            let Some(fname) = fpath.file_name().and_then(|n| n.to_str()) else {
-                                continue;
-                            };
-                            if fname.starts_with('.') || !fname.ends_with(".parquet") {
-                                continue;
-                            }
-                            rel_files.push(format!(
-                                "{table}/{reg_name}/{rs_name}/{fac_name}/{date_name}/{fname}"
-                            ));
+                        if let Some(d) = date_name.strip_prefix("date=") {
+                            date_dirs.push((d.to_string(), date_path));
                         }
                     }
 
-                    rel_files.sort();
-                    if rel_files.is_empty() {
+                    if date_dirs.is_empty() {
                         continue;
                     }
+                    date_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+                    // Refresh the latest date dir (and any date dir missing its manifest.json)
+                    let last_idx = date_dirs.len() - 1;
+                    for (idx, (date_str, date_path)) in date_dirs.iter().enumerate() {
+                        if refresh_all_dates
+                            || idx == last_idx
+                            || !date_path.join("manifest.json").exists()
+                        {
+                            write_date_manifest(date_path, date_str)?;
+                        }
+                    }
+
+                    write_house_table_manifest(
+                        &fac_path,
+                        table,
+                        region,
+                        ruleset,
+                        faction,
+                        generated_at,
+                    )?;
 
                     let key = format!("{region}-{ruleset}-{faction}");
+                    let rel_manifest =
+                        format!("{table}/{reg_name}/{rs_name}/{fac_name}/manifest.json");
                     let entry = houses.entry(key.clone()).or_insert_with(|| {
                         let latest_auc = format!("latest/{key}-auctions.parquet");
                         let latest_comm = format!("latest/{key}-commodities.parquet");
-                        HouseManifest {
+                        RootHouseEntry {
                             region: region.to_string(),
                             ruleset: ruleset.to_string(),
                             faction: faction.to_string(),
+                            auctions: None,
+                            commodities: None,
                             latest: HouseLatest {
                                 auctions: out_dir.join(&latest_auc).exists().then_some(latest_auc),
                                 commodities: out_dir
@@ -514,46 +641,28 @@ pub fn write_manifest(out_dir: &Path, generated_at: i64) -> Result<PathBuf> {
                                     .exists()
                                     .then_some(latest_comm),
                             },
-                            auctions: Vec::new(),
-                            commodities: Vec::new(),
                         }
                     });
 
                     if table == "auctions" {
-                        entry.auctions = rel_files;
+                        entry.auctions = Some(rel_manifest);
                     } else {
-                        entry.commodities = rel_files;
+                        entry.commodities = Some(rel_manifest);
                     }
                 }
             }
         }
     }
 
-    let manifest = Manifest {
-        generated_at,
-        houses,
-    };
-
-    let final_path = out_dir.join("manifest.json");
-    let tmp_path = out_dir.join(".manifest.json.tmp");
-    let json_bytes = serde_json::to_vec_pretty(&manifest)
-        .context("Failed serializing manifest.json")?;
-    {
-        let mut f = File::create(&tmp_path)
-            .with_context(|| format!("Failed creating {}", tmp_path.display()))?;
-        f.write_all(&json_bytes)
-            .with_context(|| format!("Failed writing {}", tmp_path.display()))?;
-        f.write_all(b"\n")?;
-    }
-    fs::rename(&tmp_path, &final_path).with_context(|| {
-        format!(
-            "Failed renaming {} -> {}",
-            tmp_path.display(),
-            final_path.display()
-        )
-    })?;
-
-    Ok(final_path)
+    let root_path = out_dir.join("manifest.json");
+    write_json_atomic(
+        &root_path,
+        &RootManifest {
+            generated_at,
+            houses,
+        },
+    )?;
+    Ok(root_path)
 }
 
 #[cfg(test)]
@@ -654,15 +763,23 @@ mod tests {
         let latest_comm = tmp.path().join("latest/us-pve-horde-commodities.parquet");
         write_snapshot_parquet(&comm_root, &latest_comm, snapshot_ts, &comm_batch, 17).unwrap();
 
-        let manifest_path = write_manifest(tmp.path(), snapshot_ts).unwrap();
+        let manifest_path = sync_manifests(tmp.path(), snapshot_ts, false).unwrap();
         assert!(manifest_path.exists());
-        let parsed: serde_json::Value =
+        let root: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
-        assert_eq!(parsed["generated_at"], snapshot_ts);
-        let house = &parsed["houses"]["us-pve-horde"];
+        assert_eq!(root["generated_at"], snapshot_ts);
+        let house = &root["houses"]["us-pve-horde"];
         assert_eq!(house["region"], "us");
         assert_eq!(house["ruleset"], "pve");
         assert_eq!(house["faction"], "horde");
+        assert_eq!(
+            house["auctions"],
+            "auctions/region=us/ruleset=pve/faction=horde/manifest.json"
+        );
+        assert_eq!(
+            house["commodities"],
+            "commodities/region=us/ruleset=pve/faction=horde/manifest.json"
+        );
         assert_eq!(
             house["latest"]["auctions"],
             "latest/us-pve-horde-auctions.parquet"
@@ -671,13 +788,19 @@ mod tests {
             house["latest"]["commodities"],
             "latest/us-pve-horde-commodities.parquet"
         );
-        assert_eq!(
-            house["auctions"][0],
-            "auctions/region=us/ruleset=pve/faction=horde/date=2026-11-25/2026-11-25T01-26-08.parquet"
-        );
-        assert_eq!(
-            house["commodities"][0],
-            "commodities/region=us/ruleset=pve/faction=horde/date=2026-11-25/2026-11-25T01-26-08.parquet"
-        );
+
+        let comm_house_manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(comm_root.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(comm_house_manifest["table"], "commodities");
+        assert_eq!(comm_house_manifest["dates"][0], "2026-11-25");
+
+        let date_manifest: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(comm_root.join("date=2026-11-25/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(date_manifest["date"], "2026-11-25");
+        assert_eq!(date_manifest["files"][0], "2026-11-25T01-26-08.parquet");
     }
 }

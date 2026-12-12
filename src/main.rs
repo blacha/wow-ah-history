@@ -11,7 +11,7 @@ use clap::Parser;
 use futures::stream::{self, StreamExt};
 
 use crate::archive::{
-    build_auctions_batch, build_commodities_batch, latest_local_snapshot_ts, write_manifest,
+    build_auctions_batch, build_commodities_batch, latest_local_snapshot_ts, sync_manifests,
     write_snapshot_parquet,
 };
 use crate::blizzard::{BlizzardClient, FetchOutcome, current_unix_ts};
@@ -243,13 +243,15 @@ async fn run_once(client: &BlizzardClient, cli: &Cli, targets: &[HouseTarget]) -
     if updated > 0 || !out_dir.join("manifest.json").exists() {
         let out_dir_for_manifest = out_dir.clone();
         let now_ts = current_unix_ts();
-        match tokio::task::spawn_blocking(move || write_manifest(&out_dir_for_manifest, now_ts))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            sync_manifests(&out_dir_for_manifest, now_ts, false)
+        })
+        .await
         {
-            Ok(Ok(path)) => println!("[OK] Updated {}", path.display()),
+            Ok(Ok(path)) => println!("[OK] Updated manifests -> {}", path.display()),
             Ok(Err(err)) => {
                 errors += 1;
-                eprintln!("[ERR] Failed writing manifest.json: {err:#}");
+                eprintln!("[ERR] Failed writing manifests: {err:#}");
             }
             Err(err) => {
                 errors += 1;

@@ -8,11 +8,19 @@ Two top-level Hive-partitioned tables mirroring Blizzard's two endpoints (`/auct
 
 ```text
 data/
-├── manifest.json
+├── manifest.json                                        # tiny root index of houses
 ├── auctions/
-│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
+│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/
+│       ├── manifest.json                                # list of date=YYYY-MM-DD partitions
+│       └── date=YYYY-MM-DD/
+│           ├── manifest.json                            # ~24 hourly filenames for that day
+│           └── YYYY-MM-DDTHH-MM-SS.parquet
 ├── commodities/
-│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
+│   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/
+│       ├── manifest.json
+│       └── date=YYYY-MM-DD/
+│           ├── manifest.json
+│           └── YYYY-MM-DDTHH-MM-SS.parquet
 └── latest/
     ├── <region>-<ruleset>-<faction>-auctions.parquet
     └── <region>-<ruleset>-<faction>-commodities.parquet
