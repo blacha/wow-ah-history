@@ -8,6 +8,7 @@ Two top-level Hive-partitioned tables mirroring Blizzard's two endpoints (`/auct
 
 ```text
 data/
+├── manifest.json
 ├── auctions/
 │   └── region=<us|eu>/ruleset=<pve|pvp|rp|rppvp>/faction=<alliance|horde|blackwater>/date=YYYY-MM-DD/YYYY-MM-DDTHH-MM-SS.parquet
 ├── commodities/

@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -11,6 +13,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::{WriterProperties, WriterVersion};
+use serde::Serialize;
 
 use crate::blizzard::{ItemModifier, RawAuction, RawCommodity};
 
@@ -394,6 +397,165 @@ pub fn parse_iso_filename_ts(stem: &str) -> Option<i64> {
     Some(naive.and_utc().timestamp())
 }
 
+#[derive(Debug, Serialize)]
+struct Manifest {
+    generated_at: i64,
+    houses: BTreeMap<String, HouseManifest>,
+}
+
+#[derive(Debug, Serialize)]
+struct HouseManifest {
+    region: String,
+    ruleset: String,
+    faction: String,
+    latest: HouseLatest,
+    auctions: Vec<String>,
+    commodities: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct HouseLatest {
+    auctions: Option<String>,
+    commodities: Option<String>,
+}
+
+/// Scans `<out_dir>/{auctions,commodities}` and atomically writes `<out_dir>/manifest.json`
+/// listing all archived Parquet paths (relative to `out_dir`, sorted chronologically per house).
+pub fn write_manifest(out_dir: &Path, generated_at: i64) -> Result<PathBuf> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("Failed creating directory {}", out_dir.display()))?;
+
+    let mut houses: BTreeMap<String, HouseManifest> = BTreeMap::new();
+
+    for table in ["auctions", "commodities"] {
+        let table_root = out_dir.join(table);
+        let Ok(regions) = fs::read_dir(&table_root) else {
+            continue;
+        };
+        for reg_entry in regions.filter_map(|e| e.ok()) {
+            let reg_path = reg_entry.path();
+            let Some(reg_name) = reg_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(region) = reg_name.strip_prefix("region=") else {
+                continue;
+            };
+
+            let Ok(rulesets) = fs::read_dir(&reg_path) else {
+                continue;
+            };
+            for rs_entry in rulesets.filter_map(|e| e.ok()) {
+                let rs_path = rs_entry.path();
+                let Some(rs_name) = rs_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let Some(ruleset) = rs_name.strip_prefix("ruleset=") else {
+                    continue;
+                };
+
+                let Ok(factions) = fs::read_dir(&rs_path) else {
+                    continue;
+                };
+                for fac_entry in factions.filter_map(|e| e.ok()) {
+                    let fac_path = fac_entry.path();
+                    let Some(fac_name) = fac_path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let Some(faction) = fac_name.strip_prefix("faction=") else {
+                        continue;
+                    };
+
+                    let mut rel_files: Vec<String> = Vec::new();
+                    let Ok(dates) = fs::read_dir(&fac_path) else {
+                        continue;
+                    };
+                    for date_entry in dates.filter_map(|e| e.ok()) {
+                        let date_path = date_entry.path();
+                        let Some(date_name) = date_path.file_name().and_then(|n| n.to_str()) else {
+                            continue;
+                        };
+                        if !date_name.starts_with("date=") || !date_path.is_dir() {
+                            continue;
+                        }
+                        let Ok(files) = fs::read_dir(&date_path) else {
+                            continue;
+                        };
+                        for file_entry in files.filter_map(|e| e.ok()) {
+                            let fpath = file_entry.path();
+                            let Some(fname) = fpath.file_name().and_then(|n| n.to_str()) else {
+                                continue;
+                            };
+                            if fname.starts_with('.') || !fname.ends_with(".parquet") {
+                                continue;
+                            }
+                            rel_files.push(format!(
+                                "{table}/{reg_name}/{rs_name}/{fac_name}/{date_name}/{fname}"
+                            ));
+                        }
+                    }
+
+                    rel_files.sort();
+                    if rel_files.is_empty() {
+                        continue;
+                    }
+
+                    let key = format!("{region}-{ruleset}-{faction}");
+                    let entry = houses.entry(key.clone()).or_insert_with(|| {
+                        let latest_auc = format!("latest/{key}-auctions.parquet");
+                        let latest_comm = format!("latest/{key}-commodities.parquet");
+                        HouseManifest {
+                            region: region.to_string(),
+                            ruleset: ruleset.to_string(),
+                            faction: faction.to_string(),
+                            latest: HouseLatest {
+                                auctions: out_dir.join(&latest_auc).exists().then_some(latest_auc),
+                                commodities: out_dir
+                                    .join(&latest_comm)
+                                    .exists()
+                                    .then_some(latest_comm),
+                            },
+                            auctions: Vec::new(),
+                            commodities: Vec::new(),
+                        }
+                    });
+
+                    if table == "auctions" {
+                        entry.auctions = rel_files;
+                    } else {
+                        entry.commodities = rel_files;
+                    }
+                }
+            }
+        }
+    }
+
+    let manifest = Manifest {
+        generated_at,
+        houses,
+    };
+
+    let final_path = out_dir.join("manifest.json");
+    let tmp_path = out_dir.join(".manifest.json.tmp");
+    let json_bytes = serde_json::to_vec_pretty(&manifest)
+        .context("Failed serializing manifest.json")?;
+    {
+        let mut f = File::create(&tmp_path)
+            .with_context(|| format!("Failed creating {}", tmp_path.display()))?;
+        f.write_all(&json_bytes)
+            .with_context(|| format!("Failed writing {}", tmp_path.display()))?;
+        f.write_all(b"\n")?;
+    }
+    fs::rename(&tmp_path, &final_path).with_context(|| {
+        format!(
+            "Failed renaming {} -> {}",
+            tmp_path.display(),
+            final_path.display()
+        )
+    })?;
+
+    Ok(final_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +647,37 @@ mod tests {
             .unwrap();
         let total_rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
         assert_eq!(total_rows, 2);
+
+        let comm_root = tmp
+            .path()
+            .join("commodities/region=us/ruleset=pve/faction=horde");
+        let latest_comm = tmp.path().join("latest/us-pve-horde-commodities.parquet");
+        write_snapshot_parquet(&comm_root, &latest_comm, snapshot_ts, &comm_batch, 17).unwrap();
+
+        let manifest_path = write_manifest(tmp.path(), snapshot_ts).unwrap();
+        assert!(manifest_path.exists());
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        assert_eq!(parsed["generated_at"], snapshot_ts);
+        let house = &parsed["houses"]["us-pve-horde"];
+        assert_eq!(house["region"], "us");
+        assert_eq!(house["ruleset"], "pve");
+        assert_eq!(house["faction"], "horde");
+        assert_eq!(
+            house["latest"]["auctions"],
+            "latest/us-pve-horde-auctions.parquet"
+        );
+        assert_eq!(
+            house["latest"]["commodities"],
+            "latest/us-pve-horde-commodities.parquet"
+        );
+        assert_eq!(
+            house["auctions"][0],
+            "auctions/region=us/ruleset=pve/faction=horde/date=2026-11-25/2026-11-25T01-26-08.parquet"
+        );
+        assert_eq!(
+            house["commodities"][0],
+            "commodities/region=us/ruleset=pve/faction=horde/date=2026-11-25/2026-11-25T01-26-08.parquet"
+        );
     }
 }
