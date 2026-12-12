@@ -536,7 +536,11 @@ pub fn write_house_table_manifest(
 ///      (created if missing, or refreshed when `refresh_all` is true)
 ///   2. `<out_dir>/{table}/region=.../ruleset=.../faction=.../manifest.json`
 ///   3. `<out_dir>/manifest.json` (tiny root index of houses)
-pub fn sync_manifests(out_dir: &Path, generated_at: i64, refresh_all_dates: bool) -> Result<PathBuf> {
+pub fn sync_manifests(
+    out_dir: &Path,
+    generated_at: i64,
+    refresh_all_dates: bool,
+) -> Result<PathBuf> {
     fs::create_dir_all(out_dir)
         .with_context(|| format!("Failed creating directory {}", out_dir.display()))?;
 
@@ -789,10 +793,9 @@ mod tests {
             "latest/us-pve-horde-commodities.parquet"
         );
 
-        let comm_house_manifest: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(comm_root.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let comm_house_manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(comm_root.join("manifest.json")).unwrap())
+                .unwrap();
         assert_eq!(comm_house_manifest["table"], "commodities");
         assert_eq!(comm_house_manifest["dates"][0], "2026-11-25");
 
