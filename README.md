@@ -2,6 +2,8 @@
 
 Fast, lightweight Rust archiver that downloads Blizzard **WoW: Forever** Auction House & Commodity snapshots and stores them as lossless, ZSTD-compressed, Hive-partitioned Parquet files.
 
+> **Note:** This project was mostly vibe coded with AI assistance — use at your own discretion, PRs and issues welcome!
+
 ## Storage Layout
 
 Two top-level Hive-partitioned tables mirroring Blizzard's two endpoints (`/auctions/{id}` and `/auctions/{id}/commodities`), plus a zero-copy hardlinked `latest/` mirror for static HTTPS serving:
